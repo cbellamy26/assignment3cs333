@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html>
+<meta charset="utf-8">
+<style>
+  .states { 
+    fill: #ccc; 
+    stroke: #fff; }
+  .tooltip {
+    position: absolute; 
+    pointer-events: none; 
+    background: white;
+    border: 1px solid #999; 
+    padding: 8px; 
+    border-radius: 4px;
+    font-size: 12px; 
+    color: #333; 
+    box-shadow: 0 0 5px rgba(0,0,0,0.3);
+    opacity: 0;
+    font-family: "sans-serif";
+  }
+  .state-info {
+    width: 325px; 
+    background: #f7f7f7; 
+    border: 1px solid #ccc;
+    padding: 15px; 
+    border-radius: 8px; 
+    height: 310px;
+    left:1000px;
+    top:350px;
+    font-family: sans-serif;
+  }
+  .sidebysidecontainer {
+    display: flex;
+    gap: 40px; 
+    align-items: center;
+    justify-content: center;
+    padding: 15px;
+  }
+
+
+</style>
+<body>
+  <div id="tooltip" class="tooltip"></div>
+
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="http://d3js.org/topojson.v1.min.js"></script>
+
+  <!--all of the html formatting-->
+
+  <h1 style="font-family: sans-serif;">UFO Sightings in America (1949-2013)</h1>
+  
+  <div class="sidebysidecontainer">
+    <div id="map-container"></div>
+    <div class="state-info">
+      <h2 id="info-title"></h2>
+      <div class="info-content">
+        <p><strong>Total Sightings:</strong><br> <span id="info-count">—</span></p>
+        <p><strong>Average Sighting Duration:</strong><br> <span id="info-duration">—</span></p>
+        <p><strong>Top Shapes:</strong></p>
+        <ul id="info-shapes">
+            <li id="shape1">—</li>
+            <li id="shape2">—</li>
+            <li id="shape3">—</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="sidebysidecontainer">
+    <div class="state-legend" style="font-family: sans-serif;">
+      <h3>Currently Shown</h3>
+      <div id="legend-items"></div>
+    </div>
+    <div id="scatterplot"></div>
+  </div>
+
+<!--all of the javascript-->
+  <script>
+
+    //variable initiations
+    const tooltip = d3.select("#tooltip");
+    let width = 960, height = 500;
+    let projection = d3.geoAlbersUsa();
+    let path = d3.geoPath().projection(projection);
+    let svg = d3.select("#map-container").append("svg").attr("width", width).attr("height", height);
+    const validStates = new Set([
+      "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS",
+      "KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY",
+      "NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY"
+    ]);
+    let selectedStates = [];
+    let allSightings = [];
+    let sightingsbystate;
+    let colorMapFormula;
+    
+    // scatterplot setup
+    const scatterHeight = 320;
+    const scatterWidth = 1000;
+    
+    const scatterSvg = d3.select("#scatterplot").append("svg")
+                         .attr("width", scatterWidth)
+                         .attr("height", scatterHeight);
+    
+    let margin = { top: 20, right: 20, bottom: 50, left: 60 };
+    let innerW = scatterWidth - margin.left - margin.right;
+    let innerH = scatterHeight - margin.top - margin.bottom;
+    
+    scatterSvg.append("defs").append("clipPath")
+      .attr("id", "scatter-clip")
+      .append("rect").attr("width", innerW).attr("height", innerH);
+    
+    const scatterGroup = scatterSvg.append("g")
+      .attr("transform", `translate(${margin.left},${margin.top})`)
+      .attr("clip-path", "url(#scatter-clip)");
+    
+    const xAxisGroup = scatterSvg.append("g")
+      .attr("transform", `translate(${margin.left},${margin.top + innerH})`);
+    
+    const yAxisGroup = scatterSvg.append("g")
+      .attr("transform", `translate(${margin.left},${margin.top})`);
+    
+    scatterSvg.append("text")
+      .attr("class", "x-axis-title")
+      .attr("x", margin.left + innerW / 2)
+      .attr("y", margin.top + innerH + 40)
+      .attr("text-anchor", "middle")
+      .text("Year")
+      .attr("font-family", "sans-serif");
+    
+    scatterSvg.append("text")
+      .attr("class", "y-axis-title")
+      .attr("x", - (margin.top + innerH / 2))
+      .attr("y", 15)
+      .attr("transform", "rotate(-90)")
+      .attr("text-anchor", "middle")
+      .text("Number of Sightings")
+      .attr("font-family", "sans-serif");
+    
+    const dotsGroup = scatterGroup.append("g").attr("class", "dots");
+    
+    let xScaleBase = d3.scaleTime().range([0, innerW]);
+    let yScale = d3.scaleLinear().range([innerH, 0]);
+    let currentTransform = d3.zoomIdentity;
+    
+    // zoom functionality setup
+    const zoom = d3.zoom()
+                   .scaleExtent([1, 40])
+                   .translateExtent([[-1000, -1000], [10000, 10000]])
+                   .on("zoom", zoomed);
+    
+    scatterSvg.call(zoom);
+    
+    function zoomed(event) {
+      currentTransform = event.transform;
+      const newX = currentTransform.rescaleX(xScaleBase);
+    
+      dotsGroup.selectAll("circle")
+          .attr("cx", d => Math.max(0, Math.min(innerW, newX(d.year))))
+          .attr("cy", d => Math.max(0, Math.min(innerH, yScale(d.count))));
+    
+    
+    
+  
+    
+      xAxisGroup.call(d3.axisBottom(newX).tickFormat(d3.timeFormat("%Y")));
+    }
+    
+    // scatter update for single state or nationwide
+    function updateScatter(stateAbbr = null) {
+      const filtered = stateAbbr ? allSightings.filter(d => d.state === stateAbbr) : allSightings;
+
+      let yearly = d3.rollups(filtered, v => v.length, d => d.year)
+        .map(([yr, count]) => ({ year: new Date(+yr, 0, 1), count }))
+        .filter(d => d.year && !isNaN(d.year))
+        .sort((a, b) => a.year - b.year);
+
+      if (!yearly.length) yearly = [{ year: new Date(2000, 0, 1), count: 0 }];
+
+      xScaleBase.domain(d3.extent(yearly, d => d.year));
+      yScale.domain([0, d3.max(yearly, d => d.count) * 1.1]);
+      const xForAxis = currentTransform.rescaleX(xScaleBase);
+
+      xAxisGroup.transition().duration(700).call(d3.axisBottom(xForAxis).tickFormat(d3.timeFormat("%Y")));
+      yAxisGroup.transition().duration(700).call(d3.axisLeft(yScale));
+
+      const keyFn = d => d.year.getFullYear();
+      const circles = dotsGroup.selectAll("circle").data(yearly, keyFn);
+
+      circles.exit().transition().duration(500).attr("r", 0).remove();
+
+      circles.transition().duration(700)
+        .attr("cx", d => xForAxis(d.year))
+        .attr("cy", d => yScale(d.count))
+        .attr("r", 5)
+        .attr("fill", stateAbbr ? "purple" : "indigo")
+        .attr("opacity", 0.9);
+
+      circles.enter().append("circle")
+        .attr("cx", d => xForAxis(d.year))
+        .attr("cy", d => yScale(d.count))
+        .attr("r", 0)
+        .attr("fill", stateAbbr ? "purple" : "indigo")
+        .attr("opacity", 0.9)
+        .on("mouseover", function(event, d) {
+          tooltip.style("opacity", 1)
+                .html(`<strong>Year:</strong> ${d.year.getFullYear()}<br><strong>Sightings:</strong> ${d.count}`);
+          d3.select(this).attr("stroke", "#000").attr("stroke-width", 1.5);
+        })
+        .on("mousemove", function(event) {
+          tooltip.style("left", (event.pageX + 10) + "px")
+                .style("top", (event.pageY + 10) + "px");
+        })
+        .on("mouseout", function() {
+          tooltip.style("opacity", 0);
+          d3.select(this).attr("stroke", null);
+        })
+        .transition().duration(700).attr("r", 5);
+
+
+      updateLegend();
+}
+
+    
+    // Update info panel
+    function updateInfoPanel(){
+      if(selectedStates.length===0){
+        d3.select("#info-title").text("Nationwide");
+        const total = allSightings.length;
+        const avg = d3.mean(allSightings,d=>+d.Sduration);
+        const shapeCounts = d3.rollup(allSightings, v => v.length, d => d.shape);
+        const topShapes = [...shapeCounts.entries()]
+          .map(([shape, count]) => ({ shape, count, pct: count / total }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 3);
+    
+        d3.select("#info-count").text(total);
+        d3.select("#info-duration").text(Math.round(avg.toFixed(1) / 60) + " mins");
+        d3.select("#shape1").text(topShapes[0] ? `${topShapes[0].shape} (${(topShapes[0].pct * 100).toFixed(1)}%)` : "—");
+        d3.select("#shape2").text(topShapes[1] ? `${topShapes[1].shape} (${(topShapes[1].pct * 100).toFixed(1)}%)` : "—");
+        d3.select("#shape3").text(topShapes[2] ? `${topShapes[2].shape} (${(topShapes[2].pct * 100).toFixed(1)}%)` : "—");
+        return;
+      }
+    
+      if(selectedStates.length===1){
+        const abbr = selectedStates[0];
+        const stats = sightingsbystate.get(abbr);
+        d3.select("#info-title").text(abbr);
+        d3.select("#info-count").text(stats.count);
+        d3.select("#info-duration").text(Math.round(stats.avgDuration.toFixed(1)/60)+" mins");
+        const top = stats.topShapes;
+        d3.select("#shape1").text(top[0]?`${top[0].shape} (${(top[0].pct*100).toFixed(1)}%)`:"—");
+        d3.select("#shape2").text(top[1]?`${top[1].shape} (${(top[1].pct*100).toFixed(1)}%)`:"—");
+        d3.select("#shape3").text(top[2]?`${top[2].shape} (${(top[2].pct*100).toFixed(1)}%)`:"—");
+        return;
+      }
+    
+      if(selectedStates.length===2){
+        const [a,b]=selectedStates;
+        const aStats=sightingsbystate.get(a), bStats=sightingsbystate.get(b);
+        d3.select("#info-title").text(`${a} vs ${b}`);
+        d3.select("#info-count").text(`${a}: ${aStats.count} | ${b}: ${bStats.count}`);
+        d3.select("#info-duration").text(`${a}: ${Math.round(aStats.avgDuration.toFixed(1)/60)} mins | ${b}: ${Math.round(bStats.avgDuration.toFixed(1)/60)} mins`);
+        const topA=aStats.topShapes, topB=bStats.topShapes;
+        d3.select("#shape1").text(
+          `${a}: ${topA[0]?.shape || "—"} (${topA[0] ? (topA[0].pct*100).toFixed(1) + "%" : "—"}) | ` +
+          `${b}: ${topB[0]?.shape || "—"} (${topB[0] ? (topB[0].pct*100).toFixed(1) + "%" : "—"})`
+        );
+        d3.select("#shape2").text(
+          `${a}: ${topA[1]?.shape || "—"} (${topA[1] ? (topA[1].pct*100).toFixed(1) + "%" : "—"}) | ` +
+          `${b}: ${topB[1]?.shape || "—"} (${topB[1] ? (topB[1].pct*100).toFixed(1) + "%" : "—"})`
+        );
+        d3.select("#shape3").text(
+          `${a}: ${topA[2]?.shape || "—"} (${topA[2] ? (topA[2].pct*100).toFixed(1) + "%" : "—"}) | ` +
+          `${b}: ${topB[2]?.shape || "—"} (${topB[2] ? (topB[2].pct*100).toFixed(1) + "%" : "—"})`
+        );
+
+      }
+    }
+    
+    function drawTwoStates(s1, s2) {
+
+      function makeSeries(data) {
+        return d3.rollups(data, v => v.length, d => d.year)
+                .filter(([yr, count]) => yr != null && !isNaN(yr))
+                .map(([yr, count]) => ({ year: new Date(+yr, 0, 1), count }));
+      }
+
+      const series1 = makeSeries(allSightings.filter(d => d.state === s1));
+      const series2 = makeSeries(allSightings.filter(d => d.state === s2));
+
+      const allData = series1.concat(series2);
+      if (!allData.length) { updateScatter(null); return; }
+
+      // set domains
+      xScaleBase.domain(d3.extent(allData, d => d.year));
+      yScale.domain([0, d3.max(allData, d => d.count) * 1.15]);
+      const xForAxis = currentTransform.rescaleX(xScaleBase);
+
+      // update axes
+      xAxisGroup.transition().duration(700).call(d3.axisBottom(xForAxis).tickFormat(d3.timeFormat("%Y")));
+      yAxisGroup.transition().duration(700).call(d3.axisLeft(yScale));
+
+      // combine points for scatter
+      const pointsData = series1.map(d => ({ ...d, state: s1, color: "purple" }))
+                                .concat(series2.map(d => ({ ...d, state: s2, color: "red" })));
+
+      const points = dotsGroup.selectAll("circle").data(pointsData, d => d.state + d.year.getFullYear());
+
+      points.exit().transition().duration(500).attr("r", 0).remove();
+
+      points.transition().duration(700)
+            .attr("cx", d => xForAxis(d.year))
+            .attr("cy", d => yScale(d.count))
+            .attr("r", 5)
+            .attr("fill", d => d.color)
+            .attr("opacity", 0.9);
+
+      points.enter().append("circle")
+            .attr("cx", d => xForAxis(d.year))
+            .attr("cy", d => yScale(d.count))
+            .attr("r", 0)
+            .attr("fill", d => d.color)
+            .attr("opacity", 0.9)
+            .on("mouseover", function(event, d) {
+              tooltip.style("opacity", 1)
+                    .html(`<strong>Year:</strong> ${d.year.getFullYear()}<br><strong>Sightings:</strong> ${d.count}`);
+              d3.select(this).attr("stroke", "#000").attr("stroke-width", 1.5);
+            })
+            .on("mousemove", function(event) {
+              tooltip.style("left", (event.pageX + 10) + "px")
+                    .style("top", (event.pageY + 10) + "px");
+            })
+            .on("mouseout", function() {
+              tooltip.style("opacity", 0);
+              d3.select(this).attr("stroke", null);
+            })
+            .transition().duration(700).attr("r", 5);
+
+      updateLegend();
+}
+
+    
+    // scatterplot update called for when states selected
+    function updateCompareScatter(){
+      if(selectedStates.length===0){
+        updateScatter(null);
+      } else if(selectedStates.length===1) {
+        updateScatter(selectedStates[0]);
+      } else {
+        drawTwoStates(selectedStates[0],selectedStates[1]);
+      }
+    }
+    
+    // legend update for when states selected 
+    function updateLegend() {
+      let legendData;
+    
+      if (selectedStates.length === 0) {
+          legendData = [{ state: "National Statistics", color: "indigo" }];
+      } else if (selectedStates.length === 1) {
+        legendData = [{ state: selectedStates[0], color: "purple" }];
+      } else {
+          legendData = [
+              { state: selectedStates[0], color: "purple" },
+              { state: selectedStates[1], color: "red" }
+          ];
+      }
+    
+      const items = d3.select("#legend-items")
+          .selectAll(".legend-item")
+          .data(legendData, d => d.state);
+    
+      items.exit().remove();
+    
+      const itemsEnter = items.enter()
+          .append("div")
+          .attr("class", "legend-item")
+          .style("display", "flex")
+          .style("align-items", "center")
+          .style("margin-bottom", "5px");
+    
+      itemsEnter.append("div")
+          .attr("class", "legend-color")
+          .style("width", "20px")
+          .style("height", "20px")
+          .style("margin-right", "8px")
+          .style("border", "1px solid #333");
+    
+      itemsEnter.append("span")
+          .attr("class", "legend-label");
+    
+      itemsEnter.merge(items)
+          .select(".legend-color")
+          .transition().duration(300)
+          .style("background-color", d => d.color);
+    
+      itemsEnter.merge(items)
+          .select(".legend-label")
+          .text(d => d.state);
+    }
+    
+    //reset to national properties showing
+    function resetter(){
+      selectedStates=[];
+      svg.selectAll(".state").attr("fill",d=>colorMapFormula?colorMapFormula(d.properties.count):"#ccc").attr("stroke","#fff").attr("stroke-width",1);
+      d3.select("#info-title").text("Nationwide");
+      d3.select("#info-count").text("—"); d3.select("#info-duration").text("—");
+      d3.select("#shape1").text("—"); d3.select("#shape2").text("—"); d3.select("#shape3").text("—");
+      updateScatter(null);
+      currentTransform = d3.zoomIdentity;
+      scatterSvg.transition().duration(600).call(zoom.transform,currentTransform);
+      updateInfoPanel();
+      updateLegend();
+    }
+    
+    async function ready(){
+      const states = await d3.json("states_a3.json");
+      const centroid = await d3.json("us-state-centroids_a3.json");
+      let sightings = await d3.csv("scrubbed.csv");
+      const parseDate = d3.timeParse("%m/%d/%Y %H:%M");
+    
+      sightings = sightings.map(d=>{
+        const date=parseDate(d.datetime);
+        return {...d,state:d.state?d.state.trim().toUpperCase():null,date:date,year:date?date.getFullYear():null};
+      }).filter(d=>d.state && validStates.has(d.state));
+      allSightings = sightings;
+    
+      const stateFeatures = topojson.feature(states, states.objects.usStates).features;
+      const counts = stateFeatures.map(d=>d.properties.count=d3.rollup(sightings,v=>v.length,d=>d.state).get(d.properties.STATE_ABBR)||0);
+      const minCount = d3.min(counts), maxCount=d3.max(counts);
+      colorMapFormula=d3.scaleLinear().domain([minCount,maxCount]).range(["#F8F0E3","green"]);
+    
+      sightingsbystate = d3.rollup(sightings,v=>{
+        const total=v.length;
+        const shapeCounts=d3.rollup(v,d=>d.length,d=>d.shape);
+        const sortedShapes=[...shapeCounts.entries()].map(([shape,count])=>({shape,count,pct:count/total})).sort((a,b)=>b.count-a.count);
+        return {count:total,avgDuration:d3.mean(v,d=>+d.Sduration),topShapes:sortedShapes.slice(0,3)};
+      },d=>d.state.toUpperCase());
+    
+      updateInfoPanel();
+      updateLegend();
+    
+      svg.selectAll(".state").data(stateFeatures).enter().append("path")
+        .attr("class","state")
+        .attr("d",path)
+        .attr("fill",d=>colorMapFormula?colorMapFormula(d.properties.count):"#ccc")
+        .attr("stroke","#fff").attr("stroke-width",1)
+        .on("mouseover", function(event,d){d3.select(this).attr("stroke","black"); tooltip.style("opacity",1).html(`<strong>Click for Details</strong>`);})
+        .on("mousemove", function(event){ tooltip.style("left",(event.pageX+10)+"px").style("top",(event.pageY+10)+"px"); })
+        .on("mouseout", function(event,d){ d3.select(this).attr("stroke","#fff"); tooltip.style("opacity",0); })
+        .on("click", function(event,d){
+          event.stopPropagation();
+          const abbr = d.properties.STATE_ABBR;
+          const el = d3.select(this);
+
+          if(selectedStates.includes(abbr)){
+            // deselect the clicked state
+            selectedStates = selectedStates.filter(s=>s!==abbr);
+            el.attr("fill", colorMapFormula(d.properties.count));
+          } else {
+            if(selectedStates.length === 2){
+              // remove the oldest selected state
+              const removed = selectedStates.shift();
+              svg.selectAll(".state")
+                .filter(s => s.properties.STATE_ABBR === removed)
+                .attr("fill", s => colorMapFormula(s.properties.count)); // restore original color
+            }
+            // highlight the newly selected state
+            selectedStates.push(abbr);
+            el.attr("fill", "yellow");
+          }
+
+          updateInfoPanel();
+          updateCompareScatter();
+          updateLegend();
+        });
+
+    
+      svg.on("click", function(event){ if(event.target.tagName==="svg") resetter(); });
+    
+      updateScatter(null, false);
+    }
+    
+    ready();
+    </script>
+    
+  
+ 
+</body>
+</html>
